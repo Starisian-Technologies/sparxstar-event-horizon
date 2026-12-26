@@ -5,60 +5,76 @@ Copyright (c) 2026 Starisian Technologies. All Rights Reserved.
 Proprietary / Closed Source.
 
 SPARXSTAR Event Horizon - Cloudflare IP Range Updater
-Fetches the official Cloudflare IP ranges and regenerates
-nginx/conf.d/spx-cloudflare-trust.conf so the RealIP module always
-trusts only verified Cloudflare edge nodes.
+Fetches the official Cloudflare IP ranges and updates both live copies:
+  - the RealIP trust list (set_real_ip_from) in spx-cloudflare-trust.conf
+  - the $spx_from_cloudflare geo block in 000-spx-horizon-logic.conf
+The logic file is located by asking nginx which loaded file defines that block.
 
-Usage:
-    python scripts/update_cloudflare.py [--output nginx/conf.d/spx-cloudflare-trust.conf]
+Usage (as root, on the server):
+    python3 update_cloudflare.py --output /etc/nginx/conf.d/spx-cloudflare-trust.conf
+    python3 update_cloudflare.py --dry-run
 
-Run this monthly (or via a cron/CI job) to keep the trust list current.
-After running, always validate and reload Nginx:
-    sudo nginx -t && sudo systemctl reload nginx
+Both files are swapped in together, and only if nginx -t passes. On any error
+nothing changes and the exit code is non-zero. Reload nginx afterwards:
+    sudo systemctl reload nginx
 """
 
 import argparse
+import ipaddress
+import re
 import sys
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from spx_nginx_apply import (
+    UpdateError,
+    apply,
+    fetch_lines,
+    loaded_files,
+    require_loaded,
+    update_lock,
+)
 
 # ---------------------------------------------------------------------------
 # Official Cloudflare IP range endpoints (plain text, one CIDR per line).
 CF_V4_URL = "https://www.cloudflare.com/ips-v4"
 CF_V6_URL = "https://www.cloudflare.com/ips-v6"
 
-# ---------------------------------------------------------------------------
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = REPO_ROOT / "nginx" / "conf.d" / "spx-cloudflare-trust.conf"
+# Widest range accepted per IP version. Trusting something like 0.0.0.0/0
+# would let any client spoof CF-Connecting-IP.
+_MIN_PREFIX = {4: 8, 6: 16}
+
+# Never crosses another brace, so it cannot run on into the next block.
+_GEO_RE = re.compile(
+    r"^geo \$realip_remote_addr \$spx_from_cloudflare \{\n[^{}]*?^[ \t]*\}", re.MULTILINE
+)
+# The only lines, apart from comments, that a Cloudflare trust file may hold.
+_TRUST_LINE_RE = re.compile(
+    r"(?:(?P<range>set_real_ip_from\s+[^\s;{}#]+)"
+    r"|(?P<header>real_ip_header\s+(?i:CF-Connecting-IP))"
+    r"|real_ip_recursive\s+(?:on|off))\s*;\s*(?:#.*)?"
+)
 
 
-def fetch_ip_ranges(url: str) -> list[str]:
-    """Fetch a plain-text list of CIDR ranges from *url*."""
-    if not url.startswith("https://"):
-        print(f"ERROR: Only HTTPS URLs are accepted: {url}", file=sys.stderr)
-        sys.exit(1)
-
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; SPARXSTAR/2.0; +https://github.com/Starisian-Technologies/sparxstar-event-horizon)"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            lines = response.read().decode("utf-8", errors="replace").splitlines()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
-        print(f"ERROR: Could not fetch {url}: {exc}", file=sys.stderr)
-        sys.exit(1)
-
-    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+def fetch_ip_ranges(url: str, version: int) -> list[str]:
+    """Fetch and validate a plain-text list of CIDR ranges."""
+    ranges = []
+    for line in fetch_lines(url):
+        try:
+            network = ipaddress.ip_network(line)
+        except ValueError as exc:
+            raise UpdateError(f"{url} returned something that is not a CIDR: {exc}") from exc
+        if network.version != version or network.prefixlen < _MIN_PREFIX[version]:
+            raise UpdateError(f"{url} returned an unexpected range: {line}")
+        ranges.append(str(network))
+    if not ranges:
+        raise UpdateError(f"{url} returned an empty list.")
+    return list(dict.fromkeys(ranges))
 
 
-def build_config(v4_ranges: list[str], v6_ranges: list[str]) -> str:
-    """Generate the Nginx RealIP trust config block."""
+def build_trust_config(ranges: list[str]) -> str:
+    """Generate the Nginx RealIP trust config."""
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    all_ranges = v4_ranges + v6_ranges
-
     lines = [
         "# ======================================================================",
         "# SPARXSTAR EVENT HORIZON — Cloudflare Trust Definitions",
@@ -70,12 +86,7 @@ def build_config(v4_ranges: list[str], v6_ranges: list[str]) -> str:
         "# ----------------------------------------------------------------------",
         "# Only TCP connections from these ranges are allowed to set the",
         "# CF-Connecting-IP header. All other CF-Connecting-IP values are ignored.",
-    ]
-
-    for cidr in all_ranges:
-        lines.append(f"set_real_ip_from {cidr};")
-
-    lines += [
+        *(f"set_real_ip_from {cidr};" for cidr in ranges),
         "",
         "# 2. EXTRACT THE REAL CLIENT IP FROM THE TRUSTED HEADER",
         "# ----------------------------------------------------------------------",
@@ -85,63 +96,82 @@ def build_config(v4_ranges: list[str], v6_ranges: list[str]) -> str:
         "# Note: If not using Cloudflare, remove this entire file and rely on",
         "# $realip_remote_addr from your load balancer, or $remote_addr directly.",
     ]
-
     return "\n".join(lines) + "\n"
 
 
-def main() -> None:
+def build_geo_block(ranges: list[str]) -> str:
+    """Generate the $spx_from_cloudflare geo block (Cloudflare plus loopback)."""
+    entries = ["127.0.0.1", "::1", *ranges]
+    lines = ["geo $realip_remote_addr $spx_from_cloudflare {", "    default          0;"]
+    lines += [f"    {entry:<16} 1;" for entry in entries]
+    return "\n".join([*lines, "}"])
+
+
+def check_trust_file(path: Path) -> None:
+    """Refuse to overwrite anything but a Cloudflare RealIP trust list."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    matches = [_TRUST_LINE_RE.fullmatch(line) for line in lines if line and line[0] != "#"]
+    if (
+        not all(matches)
+        or not any(match["range"] for match in matches)
+        or sum(match["header"] is not None for match in matches) != 1
+    ):
+        raise UpdateError(f"{path} is not a Cloudflare trust file; refusing to overwrite it.")
+
+
+def find_logic_file(loaded: set[Path]) -> Path:
+    """Return the one loaded file that holds the $spx_from_cloudflare block."""
+    found = [p for p in sorted(loaded) if _GEO_RE.search(p.read_text("utf-8", "replace"))]
+    if len(found) != 1:
+        names = ", ".join(map(str, found)) or "none"
+        raise UpdateError(
+            f"Expected one loaded file with the $spx_from_cloudflare geo block, found: {names}"
+        )
+    return found[0]
+
+
+def update(output: str) -> None:
+    """Refresh the live trust list and geo block together."""
+    loaded = loaded_files()
+    trust_file = require_loaded(output, loaded)
+    check_trust_file(trust_file)
+    logic_file = find_logic_file(loaded)
+
+    ranges = fetch_ip_ranges(CF_V4_URL, 4) + fetch_ip_ranges(CF_V6_URL, 6)
+    print(f"  → {len(ranges)} Cloudflare ranges downloaded.", flush=True)
+
+    logic, count = _GEO_RE.subn(
+        lambda _: build_geo_block(ranges), logic_file.read_text(encoding="utf-8")
+    )
+    if count != 1:
+        raise UpdateError(f"{logic_file} has {count} $spx_from_cloudflare blocks, expected 1.")
+    apply({trust_file: build_trust_config(ranges), logic_file: logic})
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Regenerate the Cloudflare RealIP trust config."
+        description="Refresh both live copies of the Cloudflare IP ranges."
     )
-    parser.add_argument(
-        "--output",
-        default=str(DEFAULT_OUTPUT),
-        help="Destination path (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print the generated config without writing any file.",
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", help="Path of the live spx-cloudflare-trust.conf")
+    mode.add_argument(
+        "--dry-run", action="store_true", help="Print the generated config; write nothing."
     )
     args = parser.parse_args()
-
-    print("Fetching Cloudflare IPv4 ranges…", flush=True)
-    v4 = fetch_ip_ranges(CF_V4_URL)
-    print(f"  → {len(v4)} IPv4 ranges", flush=True)
-
-    print("Fetching Cloudflare IPv6 ranges…", flush=True)
-    v6 = fetch_ip_ranges(CF_V6_URL)
-    print(f"  → {len(v6)} IPv6 ranges", flush=True)
-
-    # Safety check: Ensure we didn't get empty lists
-    if not v4 or not v6:
-        print("ERROR: Cloudflare IP list empty — aborting.", file=sys.stderr)
-        sys.exit(1)
-
-    config = build_config(v4, v6)
-
-    if args.dry_run:
-        print("\n--- Generated config (dry-run) ---")
-        print(config)
-        return
-
-    output_path = Path(args.output).resolve()
-    # Atomic write: write to .tmp then rename
-    tmp_path = output_path.with_suffix(".tmp")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    
     try:
-        tmp_path.write_text(config, encoding="utf-8")
-        tmp_path.replace(output_path)
-        print(f"  → Written: {output_path}", flush=True)
-    except OSError as exc:
-        print(f"ERROR: Could not write to file: {exc}", file=sys.stderr)
-        if tmp_path.exists():
-            tmp_path.unlink()
-        sys.exit(1)
-        
-    print("Done. Run  nginx -t  to verify syntax before reloading.", flush=True)
+        if args.dry_run:
+            ranges = fetch_ip_ranges(CF_V4_URL, 4) + fetch_ip_ranges(CF_V6_URL, 6)
+            print(build_trust_config(ranges))
+            print(build_geo_block(ranges))
+            return 0
+        with update_lock():
+            update(args.output)
+    except (UpdateError, OSError, UnicodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print("Done. Reload nginx to apply.", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

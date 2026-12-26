@@ -123,3 +123,29 @@ jobs:
 
       - name: Run Attack Simulation Tests
         run: pytest tests/test_firewall.py -v
+
+  update-script-test:
+    name: Update Script Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nginx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Test Dependencies
+        run: pip install pytest==8.3.5
+
+      # Root is needed for the private mount namespace used to test new config.
+      - name: Run Update Script Tests
+        run: sudo "$(which python)" -m pytest tests/test_update_scripts.py -v
