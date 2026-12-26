@@ -7,6 +7,16 @@ not edit them by hand. Versions follow [Semantic Versioning](https://semver.org/
 
 ---
 
+## [2.1.1](https://github.com/Starisian-Technologies/sparxstar-event-horizon/compare/v2.1.0...v2.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bots:** keep the hand-written bot rules, match listed names as whole words, and remove duplicate lists left by earlier runs ([27cdd24](https://github.com/Starisian-Technologies/sparxstar-event-horizon/commit/27cdd240bfefdb2d41c03b7f46b3b45978a07e46))
+* **bots:** stop marking every visitor outside the empty-User-Agent allowlist as a bad bot ([27cdd24](https://github.com/Starisian-Technologies/sparxstar-event-horizon/commit/27cdd240bfefdb2d41c03b7f46b3b45978a07e46))
+* **cloudflare:** update the RealIP trust list and the $spx_from_cloudflare block together ([27cdd24](https://github.com/Starisian-Technologies/sparxstar-event-horizon/commit/27cdd240bfefdb2d41c03b7f46b3b45978a07e46))
+* **scripts:** require an --output file that nginx loads, and test new config with nginx -t before swapping it live. Both scripts now need spx_nginx_apply.py beside them ([27cdd24](https://github.com/Starisian-Technologies/sparxstar-event-horizon/commit/27cdd240bfefdb2d41c03b7f46b3b45978a07e46))
+
 ## [2.1.0] — 2026-04-01
 
 ### Changed
