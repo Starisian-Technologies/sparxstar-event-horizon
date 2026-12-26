@@ -40,7 +40,7 @@ All threat evaluation runs *before* Nginx's regex location matching. Every reque
 - **Dynamic Rate Limiting:** Per-route zones for login, GraphQL, submissions, and general traffic.
 - **Bot Trap (Honeypot):** `/spx-trap` is never referenced by legitimate site code. Any hit is immediately ghosted and logged.
 - **Configurable Geo Amplifier:** High-risk country codes live in a separate map file. Geo alone never triggers a block — it amplifies other threat signals.
-- **Automated Intelligence:** Python scripts to refresh bot signatures and Cloudflare IP ranges with atomic write and syntax-guard before apply.
+- **Automated Intelligence:** Python scripts to refresh bot signatures and Cloudflare IP ranges that test the new config with `nginx -t` before swapping it in.
 
 ---
 
@@ -61,10 +61,12 @@ sparxstar-event-horizon/
 ├── docs/
 │   └── operator-example-server-block.conf # Operator reference (CI also uses this file)
 ├── scripts/
-│   ├── update_cloudflare.py            # Refreshes Cloudflare IP trust list
+│   ├── spx_nginx_apply.py              # Shared safe-write helpers (required by both scripts)
+│   ├── update_cloudflare.py            # Refreshes both Cloudflare IP range lists
 │   └── update_bots.py                  # Refreshes bad-bot User-Agent map
 └── tests/
-    └── test_firewall.py                # Attack simulation test suite
+    ├── test_firewall.py                # Attack simulation test suite
+    └── test_update_scripts.py          # Update script tests (needs root and nginx)
 ```
 
 ### Deployed layout (where files live under `/etc/nginx/`)
@@ -79,6 +81,7 @@ sparxstar-event-horizon/
 ├── snippets/
 │   ├── spx-dynamic-proxy-headers.conf  # include per proxied location (X-SPX-* threat headers)
 ├── scripts/
+│   ├── spx_nginx_apply.py              # Required by both update scripts
 │   ├── update_cloudflare.py
 │   └── update_bots.py
 └── secrets/
@@ -149,11 +152,18 @@ sudo python3 /etc/nginx/scripts/update_bots.py \
     --output /etc/nginx/conf.d/000-spx-horizon-logic.conf
 ```
 
-> **⚠️ Cloudflare IP Sync — manual step required after every refresh.**
-> `update_cloudflare.py` regenerates `spx-cloudflare-trust.conf` (the `set_real_ip_from` list).
-> The `$spx_from_cloudflare` geo block inside `000-spx-horizon-logic.conf` is a **separate copy** of the same ranges — both must be kept in sync. If they diverge, Cloudflare Worker identity headers (`X-SPARXSTAR-*`) silently become empty strings and your PHP services see no user context.
->
-> After running `update_cloudflare.py`, open `000-spx-horizon-logic.conf`, find the `geo $realip_remote_addr $spx_from_cloudflare` block (Section 5a), and mirror the same CIDR ranges.
+Both scripts replace a live file only when it is safe to do so:
+
+- `--output` is required, and must name a file that nginx actually loads (checked with `nginx -T`). Anything else stops with an error and writes nothing.
+- The new config is tested with `nginx -t` **before** it replaces the live file. If the download or the test fails, the live files are unchanged and the script exits non-zero.
+- The previous version is kept next to the live file as a hidden backup, e.g. `/etc/nginx/conf.d/.000-spx-horizon-logic.conf.bak`.
+- They must run as **root**, and need `unshare` and `mount` (package `util-linux`, present on every Debian/Ubuntu server).
+- `spx_nginx_apply.py` must sit in the same directory as the two scripts.
+- Neither script reloads nginx. Use `--dry-run` to print the generated config without writing.
+
+> **Cloudflare ranges live in two files.** `update_cloudflare.py` updates both together: the `set_real_ip_from` list in `spx-cloudflare-trust.conf`, and the `$spx_from_cloudflare` geo block in `000-spx-horizon-logic.conf` (Section 5a). It finds the second file by asking nginx. Both are regenerated in full, so do not add your own entries to either.
+
+> **Bot list.** `update_bots.py` writes the downloaded list to its own `$spx_listed_bot` map and keeps the hand-written `$spx_bad_bot` rules. It also removes the duplicate lists that earlier versions appended on every run.
 
 ---
 
@@ -481,7 +491,7 @@ The two refresh scripts should run on a schedule. The jobs below run as **root**
 
 > **⚠️ The two installation methods use different syntax.** `crontab -e` entries have **no user field**; `/etc/cron.d/` entries require a **user field** (`root`) between the schedule and the command. Pasting a `/etc/cron.d/`-style line into `crontab -e` (or vice versa) will silently fail or error. Pick one method below and use its exact format.
 
-> **⚠️ Match the deployed filename.** The `--output` paths below name `000-spx-horizon-logic.conf` and `spx-cloudflare-trust.conf`. If you deployed these files under different names, edit the cron lines to match — a mismatched output path will overwrite the wrong file or create a stray one.
+> **⚠️ Match the deployed filename.** The `--output` paths below name `000-spx-horizon-logic.conf` and `spx-cloudflare-trust.conf`. If you deployed these files under different names, edit the cron lines to match — the scripts refuse a path that nginx does not load.
 
 **Method A — root crontab (`sudo crontab -e`)** — no user field:
 
@@ -520,9 +530,7 @@ sudo chmod 0644 /etc/cron.d/spx-horizon
 
 > Files in `/etc/cron.d/` must be owned by root, **not** be group/world-writable, and end with a trailing newline — cron silently ignores a file that violates any of these.
 
-The `nginx -t &&` guard prevents a broken update from being applied. If the generated config has a syntax error, the old configuration stays active.
-
-> **After running `update_cloudflare.py`**, you must also manually update the `geo $realip_remote_addr $spx_from_cloudflare` block in `000-spx-horizon-logic.conf` (Section 5a) to match. See the Cloudflare sync note in [Step 2](#step-2--refresh-threat-intelligence).
+If a script fails, it exits non-zero, the live files stay as they were, and nginx is not reloaded.
 
 ### Customising the High-Risk Geo List
 
@@ -541,7 +549,7 @@ After editing: `sudo nginx -t && sudo systemctl reload nginx`
 
 - **Allow a specific IP through the firewall:** Add it to the `$spx_firewall_active` map (Section 4) with value `0`.
 - **Allow a monitoring tool with no User-Agent:** Add its IP to the `$spx_empty_ua_is_bad` map (Section 6) with value `0`.
-- **Add or remove blocked bots:** Edit the `$spx_bad_bot` map (Section 6), or run `update_bots.py` to replace the full list.
+- **Add or remove blocked bots:** Edit the `$spx_bad_bot` map (Section 6), or run `update_bots.py` to refresh the downloaded list (`$spx_listed_bot`), which is checked in addition to it.
 - **Change rate limits:** Edit the platform-owned `limit_req_zone` / `limit_conn_zone` directives in your `http{}` runtime config, and the `limit_req` burst values in your operator server block locations.
 
 ---
@@ -694,7 +702,7 @@ sudo chmod 600 /etc/nginx/secrets/worker-secret.conf
 **Fix:**
 1. Confirm your Worker sends `X-Worker-Origin-Secret` with the correct value.
 2. Verify `worker-secret.conf` contains exactly `"your-secret" 1;` with the value in quotes.
-3. Check that the CIDR ranges in the `geo $realip_remote_addr $spx_from_cloudflare` block (Section 5a of `000-spx-horizon-logic.conf`) match those in `spx-cloudflare-trust.conf`. Run `update_cloudflare.py` and then update the geo block manually.
+3. Check that the CIDR ranges in the `geo $realip_remote_addr $spx_from_cloudflare` block (Section 5a of `000-spx-horizon-logic.conf`) match those in `spx-cloudflare-trust.conf`. Run `update_cloudflare.py`, which updates both, then reload nginx.
 
 ---
 

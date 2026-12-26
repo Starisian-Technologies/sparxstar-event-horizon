@@ -9,6 +9,26 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`update_bots.py` marked every visitor as a bad bot.** The generated map
+  treated the empty-User-Agent flag, which is 1 for every address outside the
+  allowlist, as a match. `nginx -t` does not catch this. Each run also appended
+  another full copy of the list and overrode the hand-written `$spx_bad_bot`
+  rules. The list now has its own `$spx_listed_bot` map, the hand-written rules
+  are kept, and the next run removes the old copies.
+- **`update_bots.py`:** Listed names now match whole words only, so `oBot` no
+  longer matches `UptimeRobot`.
+- **`update_cloudflare.py`** now updates the `$spx_from_cloudflare` geo block
+  together with the RealIP trust list. No manual step remains.
+
+### Changed
+
+- **Update scripts:** `--output` is required and must be a file nginx loads.
+  New config is tested with `nginx -t` before it replaces the live file, and
+  the previous version is kept as a hidden `.bak`. Both scripts now need
+  `scripts/spx_nginx_apply.py` in the same directory, and root.
+
 ### Documentation
 
 - **Testing:** Documented that the attack-simulation suite validates only a
