@@ -158,6 +158,7 @@ Both scripts replace a live file only when it is safe to do so:
 - The new config is tested with `nginx -t` **before** it replaces the live file. If the download or the test fails, the live files are unchanged and the script exits non-zero.
 - The previous version is kept next to the live file as a hidden backup, e.g. `/etc/nginx/conf.d/.000-spx-horizon-logic.conf.bak`.
 - They must run as **root**, and need `unshare` and `mount` (package `util-linux`, present on every Debian/Ubuntu server).
+- Only one of them runs at a time; a second one waits for the first to finish.
 - `spx_nginx_apply.py` must sit in the same directory as the two scripts.
 - Neither script reloads nginx. Use `--dry-run` to print the generated config without writing.
 

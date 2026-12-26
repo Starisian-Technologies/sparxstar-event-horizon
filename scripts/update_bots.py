@@ -23,7 +23,14 @@ import argparse
 import re
 import sys
 
-from spx_nginx_apply import UpdateError, apply, fetch_lines, loaded_files, require_loaded
+from spx_nginx_apply import (
+    UpdateError,
+    apply,
+    fetch_lines,
+    loaded_files,
+    require_loaded,
+    update_lock,
+)
 
 # ---------------------------------------------------------------------------
 # This list is maintained by the community and updated regularly.
@@ -60,8 +67,8 @@ _END = "# END SPX LISTED BOTS"
 # map marked every visitor outside the empty-UA allowlist as a bad bot.
 _GENERATED_RE = re.compile(
     r"^# BEGIN SPX LISTED BOTS.*?^# END SPX LISTED BOTS\n*"
-    r"|^map \$http_user_agent \$spx_bad_bot_part\d+ \{\n.*?^\}\n*"
-    r'|^map "[^"\n]*\$spx_empty_ua_is_bad" \$spx_bad_bot \{\n.*?^\}\n*'
+    r"|^map \$http_user_agent \$spx_bad_bot_part\d+ \{\n[^{}]*^\}\n*"
+    r'|^map "[^"\n]*\$spx_empty_ua_is_bad" \$spx_bad_bot \{\n[^{}]*^\}\n*'
     r"|^# (?:Bad User Agents \(auto-generated|Run: python scripts/update_bots\.py"
     r"|Empty UA filtering \(delegated|Aggregated Bad Bot Map)[^\n]*\n+",
     re.DOTALL | re.MULTILINE,
@@ -132,7 +139,8 @@ def main() -> int:
         if args.dry_run:
             print(build_map_block(fetch_lines(BOT_LIST_URL)))
             return 0
-        update(args.output)
+        with update_lock():
+            update(args.output)
     except (UpdateError, OSError, UnicodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -26,7 +26,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spx_nginx_apply import UpdateError, apply, fetch_lines, loaded_files, require_loaded
+from spx_nginx_apply import (
+    UpdateError,
+    apply,
+    fetch_lines,
+    loaded_files,
+    require_loaded,
+    update_lock,
+)
 
 # ---------------------------------------------------------------------------
 # Official Cloudflare IP range endpoints (plain text, one CIDR per line).
@@ -37,10 +44,16 @@ CF_V6_URL = "https://www.cloudflare.com/ips-v6"
 # would let any client spoof CF-Connecting-IP.
 _MIN_PREFIX = {4: 8, 6: 16}
 
+# Never crosses another brace, so it cannot run on into the next block.
 _GEO_RE = re.compile(
-    r"^geo \$realip_remote_addr \$spx_from_cloudflare \{\n.*?^\}", re.DOTALL | re.MULTILINE
+    r"^geo \$realip_remote_addr \$spx_from_cloudflare \{\n[^{}]*?^[ \t]*\}", re.MULTILINE
 )
-_TRUST_DIRECTIVES = {"set_real_ip_from", "real_ip_header", "real_ip_recursive"}
+# The only lines, apart from comments, that a Cloudflare trust file may hold.
+_TRUST_LINE_RE = re.compile(
+    r"(?:(?P<range>set_real_ip_from\s+[^\s;{}#]+)"
+    r"|(?P<header>real_ip_header\s+(?i:CF-Connecting-IP))"
+    r"|real_ip_recursive\s+(?:on|off))\s*;\s*(?:#.*)?"
+)
 
 
 def fetch_ip_ranges(url: str, version: int) -> list[str]:
@@ -95,13 +108,14 @@ def build_geo_block(ranges: list[str]) -> str:
 
 
 def check_trust_file(path: Path) -> None:
-    """Refuse to overwrite a file that is not a RealIP trust list."""
-    directives = {
-        line.split()[0]
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-    if "set_real_ip_from" not in directives or directives - _TRUST_DIRECTIVES:
+    """Refuse to overwrite anything but a Cloudflare RealIP trust list."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    matches = [_TRUST_LINE_RE.fullmatch(line) for line in lines if line and line[0] != "#"]
+    if (
+        not all(matches)
+        or not any(match["range"] for match in matches)
+        or sum(match["header"] is not None for match in matches) != 1
+    ):
         raise UpdateError(f"{path} is not a Cloudflare trust file; refusing to overwrite it.")
 
 
@@ -150,7 +164,8 @@ def main() -> int:
             print(build_trust_config(ranges))
             print(build_geo_block(ranges))
             return 0
-        update(args.output)
+        with update_lock():
+            update(args.output)
     except (UpdateError, OSError, UnicodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

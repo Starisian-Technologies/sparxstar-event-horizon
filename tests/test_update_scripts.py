@@ -8,6 +8,7 @@ Runs update_bots.py and update_cloudflare.py against a real nginx with a
 throwaway config tree. Only the downloads are faked. Must run as root, like the
 scripts themselves: sudo python3 -m pytest tests/test_update_scripts.py
 """
+import multiprocessing
 import re
 import shutil
 import socket
@@ -113,9 +114,11 @@ class Site:
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def site(tmp_path, tmp_path_factory, monkeypatch):
     built = Site(tmp_path)
     monkeypatch.setattr(spx_nginx_apply, "NGINX", ["nginx", "-c", str(built.main)])
+    lock = tmp_path_factory.mktemp("lock") / "update.lock"
+    monkeypatch.setattr(spx_nginx_apply, "LOCK_FILE", str(lock))
     return built
 
 
@@ -230,6 +233,66 @@ def test_symlinked_output_updates_the_real_file(site, downloads, monkeypatch):
     assert run(monkeypatch, update_bots, "--output", site.logic) == 0
     assert site.logic.is_symlink()
     assert BOTS[0] in real.read_text()
+
+
+def test_geo_update_leaves_the_next_block_alone(site, downloads, monkeypatch):
+    unrelated = 'map $host $unrelated {\n    default 0;\n    "example.com" 1;\n}\n'
+    text = site.logic.read_text()
+    block = update_cloudflare._GEO_RE.search(text).group()
+    site.logic.write_text(text.replace(block, block[:-1] + "  }\n" + unrelated))
+    assert run(monkeypatch, update_cloudflare, "--output", site.trust) == 0
+    assert unrelated in site.logic.read_text()
+    assert geo_ranges(site.logic.read_text()) == ["127.0.0.1", "::1", *V4, *V6]
+
+
+@pytest.mark.parametrize("first", ["bots", "cloudflare"])
+def test_concurrent_updates_both_survive(site, downloads, monkeypatch, first):
+    """Pause one script after it has read the logic file, then start the other."""
+    context = multiprocessing.get_context("fork")
+    has_read, release, second_started = (context.Event() for _ in range(3))
+    jobs = {
+        "bots": (update_bots, site.logic, "merge"),
+        "cloudflare": (update_cloudflare, site.trust, "build_geo_block"),
+    }
+
+    def paused():
+        module, output, step = jobs.pop(first)
+        real = getattr(module, step)
+
+        def wait(*args):
+            has_read.set()
+            assert release.wait(20)
+            return real(*args)
+
+        setattr(module, step, wait)
+        sys.exit(run(monkeypatch, module, "--output", output))
+
+    def unpaused():
+        jobs.pop(first)
+        ((module, output, _),) = jobs.values()
+        second_started.set()
+        sys.exit(run(monkeypatch, module, "--output", output))
+
+    one, two = context.Process(target=paused), context.Process(target=unpaused)
+    try:
+        one.start()
+        assert has_read.wait(10)
+        two.start()
+        assert second_started.wait(10)
+        two.join(1)
+        assert two.is_alive(), "the second script did not wait for the first"
+        release.set()
+        one.join(20)
+        two.join(20)
+        assert (one.exitcode, two.exitcode) == (0, 0)
+    finally:
+        for process in (one, two):
+            if process.is_alive():
+                process.kill()
+    logic = site.logic.read_text()
+    assert BOTS[0] in logic
+    assert trust_ranges(site.trust.read_text()) == V4 + V6
+    assert geo_ranges(logic) == ["127.0.0.1", "::1", *V4, *V6]
 
 
 # --- Failed or bad download -------------------------------------------------
@@ -356,6 +419,25 @@ def test_file_nginx_does_not_load_is_refused(
 def test_loaded_but_wrong_file_is_refused(site, downloads, monkeypatch, module, target):
     before = site.snapshot()
     assert run(monkeypatch, module, "--output", site.main) == 1
+    assert site.snapshot() == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "set_real_ip_from 10.0.0.0/8;\nreal_ip_header X-Forwarded-For;\n",
+        "set_real_ip_from 10.0.0.0/8; real_ip_header X-Forwarded-For;\n",
+        "set_real_ip_from 10.0.0.0/8;\n",
+        "real_ip_header CF-Connecting-IP;\n",
+        "set_real_ip_from 10.0.0.0/8;\nreal_ip_header CF-Connecting-IP; server_tokens off;\n",
+    ],
+    ids=["other-header", "one-line", "no-header", "no-ranges", "extra-directive"],
+)
+def test_unrelated_realip_file_is_refused(site, downloads, monkeypatch, capsys, content):
+    site.trust.write_text(content)
+    before = site.snapshot()
+    assert run(monkeypatch, update_cloudflare, "--output", site.trust) == 1
+    assert "is not a Cloudflare trust file" in capsys.readouterr().err
     assert site.snapshot() == before
 
 

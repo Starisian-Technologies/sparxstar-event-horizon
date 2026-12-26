@@ -16,6 +16,7 @@ the live path for that one nginx -t process, so the live file is untouched
 until the test has passed. This needs root and util-linux (unshare, mount).
 """
 
+import fcntl
 import http.client
 import os
 import re
@@ -23,6 +24,8 @@ import shutil
 import subprocess
 import tempfile
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 # cron's default PATH omits the sbin directories where nginx is installed.
@@ -31,6 +34,7 @@ _ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/local/sbin:/usr/sbin:/sbin",
 }
 NGINX = ["nginx"]
+LOCK_FILE = "/run/spx-nginx-update.lock"
 
 _USER_AGENT = (
     "Mozilla/5.0 (compatible; SPARXSTAR/2.0; "
@@ -46,6 +50,18 @@ _SANDBOX = (
 
 class UpdateError(Exception):
     """The update was abandoned; the live config is unchanged."""
+
+
+@contextmanager
+def update_lock() -> Iterator[None]:
+    """Let only one update script run at a time.
+
+    Both scripts rewrite the logic file, so the lock must be held from before
+    the first read until after the swap. Otherwise one undoes the other.
+    """
+    with open(LOCK_FILE, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def fetch_lines(url: str) -> list[str]:
