@@ -165,8 +165,9 @@ def trust_ranges(text: str) -> list[str]:
 
 
 def geo_ranges(text: str) -> list[str]:
-    block = update_cloudflare._GEO_RE.search(text).group()
-    return re.findall(r"^\s+(\S+)\s+1;", block, re.MULTILINE)
+    match = update_cloudflare._GEO_RE.search(text)
+    assert match, "no $spx_from_cloudflare geo block found"
+    return re.findall(r"^\s+(\S+)\s+1;", match.group(), re.MULTILINE)
 
 
 SCRIPTS = [(update_bots, "logic"), (update_cloudflare, "trust")]
@@ -292,6 +293,28 @@ def test_failed_second_swap_restores_the_first_file(site, downloads, monkeypatch
     monkeypatch.setattr(spx_nginx_apply.os, "replace", replace)
     assert run(monkeypatch, update_cloudflare, "--output", site.trust) == 1
     assert {p: p.read_text() for p in before} == before
+    assert not list(site.conf_d.glob(".*.new"))
+
+
+def test_failed_restore_is_reported_and_leaves_no_temp_file(
+    site, downloads, monkeypatch, capsys
+):
+    real = spx_nginx_apply.os.replace
+    calls = []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) > 1:
+            raise OSError("disk error")
+        real(src, dst)
+
+    before = site.trust.read_text()
+    monkeypatch.setattr(spx_nginx_apply.os, "replace", replace)
+    assert run(monkeypatch, update_cloudflare, "--output", site.trust) == 1
+    error = capsys.readouterr().err
+    assert "disk error" in error
+    assert f"by hand from their .bak files: {site.trust}" in error
+    assert spx_nginx_apply.backup_path(site.trust).read_text() == before
     assert not list(site.conf_d.glob(".*.new"))
 
 

@@ -134,6 +134,20 @@ def _test(staged: dict[Path, Path]) -> None:
         )
 
 
+def _restore(target: Path) -> bool:
+    """Put the backup of *target* back, keeping the backup. True on success."""
+    staged = None
+    try:
+        # Copy, then rename, so the backup itself survives.
+        staged = _stage(target, backup_path(target).read_text(encoding="utf-8"))
+        os.replace(staged, target)
+    except OSError:
+        if staged:
+            staged.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def _swap(staged: dict[Path, Path]) -> None:
     """Back up and replace every target, or put them all back."""
     replaced = []
@@ -143,10 +157,13 @@ def _swap(staged: dict[Path, Path]) -> None:
         for target, new in staged.items():
             os.replace(new, target)
             replaced.append(target)
-    except OSError:
-        for target in replaced:
-            # Copy, then rename, so the backup itself survives.
-            os.replace(_stage(target, backup_path(target).read_text(encoding="utf-8")), target)
+    except OSError as exc:
+        failed = [str(target) for target in replaced if not _restore(target)]
+        if failed:
+            raise UpdateError(
+                f"Could not write the new config: {exc}\n"
+                f"Restore these by hand from their .bak files: {', '.join(failed)}"
+            ) from exc
         raise
 
 
