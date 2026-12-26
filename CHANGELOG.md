@@ -2,51 +2,8 @@
 
 All notable changes to this project are documented here.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-Versions follow [Semantic Versioning](https://semver.org/).
-
----
-
-## [Unreleased]
-
-### Fixed
-
-- **`update_bots.py` marked every visitor as a bad bot.** The generated map
-  treated the empty-User-Agent flag, which is 1 for every address outside the
-  allowlist, as a match. `nginx -t` does not catch this. Each run also appended
-  another full copy of the list and overrode the hand-written `$spx_bad_bot`
-  rules. The list now has its own `$spx_listed_bot` map, the hand-written rules
-  are kept, and the next run removes the old copies.
-- **`update_bots.py`:** Listed names now match whole words only, so `oBot` no
-  longer matches `UptimeRobot`.
-- **`update_cloudflare.py`** now updates the `$spx_from_cloudflare` geo block
-  together with the RealIP trust list. No manual step remains.
-
-### Changed
-
-- **Update scripts:** `--output` is required and must be a file nginx loads.
-  New config is tested with `nginx -t` before it replaces the live file, and
-  the previous version is kept as a hidden `.bak`. Both scripts now need
-  `scripts/spx_nginx_apply.py` in the same directory, and root.
-
-### Documentation
-
-- **Testing:** Documented that the attack-simulation suite validates only a
-  bare, local install and cannot validate a Cloudflare-fronted origin (TLS
-  cert mismatch and missing `CF-Connecting-IP` produce false failures). Added
-  a log-based validation procedure (`/var/log/nginx/spx-blocked.log`) for
-  production deployments.
-- **Testing:** Reworked the test-runner install instructions to lead with the
-  distro-package path (`apt install python3-pytest python3-requests`) and the
-  correct runner invocation (`pytest-3` / `python3 -m pytest`), with `pip`
-  (including virtualenv and `--break-system-packages`) given only as a fallback.
-- **Cron:** Added explicit installation instructions for the automated-update
-  jobs covering both `crontab -e` and `/etc/cron.d/`, the user-field syntax
-  difference between them, and a note that the `--output` filename must match
-  the deployed config filename.
-- **Worker secret:** Documented what the worker secret is (a high-entropy
-  shared secret), how to generate one (`openssl rand`), and the header-safe
-  character constraints.
+New entries are written by release-please from Conventional Commit messages; do
+not edit them by hand. Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 

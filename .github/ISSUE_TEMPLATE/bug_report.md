@@ -10,7 +10,7 @@ assignees: []
 
 - **Nginx version:** <!-- e.g. nginx/1.26.2 -->
 - **OS / Distribution:** <!-- e.g. Ubuntu 24.04 LTS -->
-- **Event Horizon version:** <!-- e.g. v2.1 — check the header of 000-spx-horizon-logic.conf -->
+- **Event Horizon version:** <!-- the "Version" line at the top of 000-spx-horizon-logic.conf -->
 - **Cloudflare in use:** <!-- Yes / No -->
 
 ---

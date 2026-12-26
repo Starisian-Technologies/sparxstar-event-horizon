@@ -74,6 +74,6 @@
 - [ ] All new config variables follow the `spx_` prefix convention.
 - [ ] Any new blocking rule uses `return 444;` (never `return 403;`).
 - [ ] Any new blocking rule honours `$spx_firewall_active`.
-- [ ] CHANGELOG.md updated if this is a user-facing change.
+- [ ] PR title is a Conventional Commit that describes the change for users (it becomes the CHANGELOG.md entry).
 - [ ] README.md updated if installation or operation steps changed.
 - [ ] CI is passing on this branch.

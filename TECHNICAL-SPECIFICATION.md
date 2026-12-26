@@ -1,4 +1,4 @@
-# SPARXSTAR EVENT HORIZON v2.1
+# SPARXSTAR EVENT HORIZON
 
 ## Technical Specification
 
@@ -12,7 +12,7 @@ CONFIDENTIAL | PROPRIETARY
 
 Product:          SPARXSTAR Event Horizon
 
-Version:          2.1
+Version:          See the top of CHANGELOG.md
 
 Repository:       sparxstar-event-horizon
 
@@ -351,6 +351,6 @@ operator ships everything else.
 
 ================================================================================
 
-Version: 2.1 | Starisian Technologies | April 2026
+Starisian Technologies | April 2026
 
 CONFIDENTIAL | PROPRIETARY | All Rights Reserved
