@@ -1,0 +1,99 @@
+# Releases (ADR-053): release-please opens the release pull request; merging it
+# publishes the version. From caller-templates/release.yml in
+# sparxstar-code-conformance. This repository ships no built artifacts.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing authorized release tag
+        required: true
+        type: string
+      sha:
+        description: Verified full commit SHA of that tag
+        required: true
+        type: string
+      original_run_id:
+        description: Original release build run ID, or 0 when this run rebuilds assets or has none
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  queue: max
+
+jobs:
+  prepare:
+    if: github.event_name == 'push'
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release.yml@v3.0.1
+    with:
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}
+
+  finalize:
+    needs: [prepare]
+    if: needs.prepare.outputs.release_created == 'true'
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release-finalize.yml@v3.0.1
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    with:
+      tag: ${{ needs.prepare.outputs.tag_name }}
+      version: ${{ needs.prepare.outputs.version }}
+      sha: ${{ needs.prepare.outputs.sha }}
+      expected-assets: '[]'
+      expected-images: '[]'
+      expected-packages: '[]'
+      artifact-run-id: ${{ github.run_id }}
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}
+
+  recovery-inputs:
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.inputs.outputs.version }}
+      run-id: ${{ steps.inputs.outputs.run-id }}
+    steps:
+      - name: Validate recovery inputs
+        id: inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+          OLD_RUN: ${{ inputs.original_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$OLD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$OLD_RUN" != 0 ]] || OLD_RUN="$GITHUB_RUN_ID"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "run-id=$OLD_RUN" >> "$GITHUB_OUTPUT"
+
+  recovery:
+    needs: [recovery-inputs]
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release-finalize.yml@v3.0.1
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    with:
+      tag: ${{ inputs.tag }}
+      version: ${{ needs.recovery-inputs.outputs.version }}
+      sha: ${{ inputs.sha }}
+      expected-assets: '[]'
+      expected-images: '[]'
+      expected-packages: '[]'
+      artifact-run-id: ${{ needs.recovery-inputs.outputs.run-id }}
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}

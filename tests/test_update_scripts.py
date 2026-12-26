@@ -1,5 +1,5 @@
 """
-SPARXSTAR EVENT HORIZON v2.1
+SPARXSTAR EVENT HORIZON
 Copyright (c) 2026 Starisian Technologies. All Rights Reserved.
 Proprietary / Closed Source.
 

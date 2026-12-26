@@ -4,10 +4,11 @@
 
 | Version | Supported |
 |---------|-----------|
-| 2.1.x   | ✅ Yes     |
-| < 2.1   | ❌ No      |
+| Latest release | ✅ Yes |
+| Anything older | ❌ No |
 
-Only the current release line (2.1.x) receives security fixes.
+Only the latest release receives security fixes. Find it at the top of
+[CHANGELOG.md](CHANGELOG.md) or on the GitHub Releases page.
 
 ---
 

@@ -114,3 +114,15 @@ Examples:
 - `feat(geo): add configurable amplifier threshold variable`
 - `docs(readme): update installation paths to nginx/ prefix`
 - `ci(quality): pin pytest and requests versions`
+
+---
+
+## Releases
+
+release-please cuts every release from the commit messages on `main`. It opens
+a release pull request that sets the version and updates `CHANGELOG.md`, and
+merging that pull request publishes the release. `fix` bumps the patch version,
+`feat` the minor version, and a breaking change (`!`) the major version.
+
+Do not create tags or releases, or edit version numbers, by hand. Only the
+owner's "release" authorizes merging a release pull request.
